@@ -162,6 +162,13 @@ def main():
         if not adjuntos:
             raise RuntimeError("No se pudo generar ningún archivo de salida (DOCX/PDF).")
 
+        # Guardar copia en ./output para que GitHub Actions también los suba como Artifact de respaldo
+        import shutil
+        out_dir = os.path.join(os.getcwd(), "output")
+        os.makedirs(out_dir, exist_ok=True)
+        for p in adjuntos:
+            shutil.copy2(p, os.path.join(out_dir, os.path.basename(p)))
+
         # 5. Enviar por correo (Gmail SMTP gratis)
         print(f"\n📧 PASO 4/4: Enviando {len(adjuntos)} archivo(s) a {email}...")
         asunto = f"✨ Tu transcripción de RedaXion está lista ({nombre_base})"

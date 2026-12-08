@@ -82,3 +82,12 @@ jobs:
             --color "$INPUT_COLOR" \
             --email "$INPUT_EMAIL" \
             --filename "$INPUT_FILENAME"
+
+      - name: Guardar DOCX y PDF como respaldo (Artifact)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: transcripcion-redaxion
+          path: output/
+          retention-days: 7
+          if-no-files-found: ignore

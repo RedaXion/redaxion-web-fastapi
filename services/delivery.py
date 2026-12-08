@@ -13,7 +13,7 @@ def subir_archivo_a_drive(file_path: str, filename: str, orden_id: str):
     print(f"MOCK: Uploading {filename} to Goole Drive for Order {orden_id}...")
     # TODO: Implement real GDrive logic using google-api-python-client
 
-ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "chris.rodval@gmail.com")
+ADMIN_EMAIL = (os.environ.get("ADMIN_EMAIL") or "").strip() or "chris.rodval@gmail.com"
 
 def enviar_correo_con_adjuntos(destinatario: str, asunto: str, cuerpo: str, lista_archivos: List[str], bcc: List[str] = None):
     """
@@ -45,8 +45,8 @@ def enviar_correo_con_adjuntos(destinatario: str, asunto: str, cuerpo: str, list
     return _enviar_con_smtp(destinatario, asunto, cuerpo, lista_archivos, bcc=bcc)
 
 def _enviar_con_resend(api_key: str, destinatario: str, asunto: str, cuerpo: str, lista_archivos: List[str], bcc: List[str] = None):
-    """Send email using Resend API (works on Railway)."""
-    from_email = os.environ.get("RESEND_FROM_EMAIL", "RedaXion <noreply@redaxiontcp.com>")
+    """Send email using Resend API (works on Railway and GitHub Actions over HTTPS)."""
+    from_email = (os.environ.get("RESEND_FROM_EMAIL") or "").strip() or "RedaXion <noreply@redaxiontcp.com>"
     
     # Prepare attachments
     attachments = []
