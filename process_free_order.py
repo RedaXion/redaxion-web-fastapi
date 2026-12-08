@@ -35,7 +35,12 @@ os.environ.setdefault("FREE_MODE", "true")
 
 from services.transcription import transcribir_audio_local
 from services.text_processing import procesar_txt_con_chatgpt
-from services.formatting import guardar_como_docx, convert_to_pdf
+from services.formatting import guardar_como_docx
+from services.premium_pdf import (
+    identificar_materia_y_titulo,
+    generar_diagramas_kroki,
+    compile_premium_pdf,
+)
 from services.delivery import enviar_correo_con_adjuntos, enviar_notificacion_error
 
 
@@ -143,20 +148,38 @@ def main():
             f.write(raw_transcript)
         print(f"✅ Transcripción cruda guardada ({len(raw_transcript.split())} palabras).")
 
-        # 3. Corregir y estructurar con IA gratuita (Gemini Free -> Groq Free)
-        print("\n🧠 PASO 2/4: Corrigiendo estilo y estructurando documento...")
+        # 3. Detectar materia/título y corregir estilo con IA gratuita (Gemini Free -> Groq Free)
+        print("\n🧠 PASO 2/4: Identificando título y estructurando documento académico...")
+        info = identificar_materia_y_titulo(raw_transcript, nombre_base)
         texto_formateado = procesar_txt_con_chatgpt(raw_txt_path)
 
-        # 4. Generar DOCX y PDF con el color elegido
-        print(f"\n📄 PASO 3/4: Generando DOCX y PDF con estilo '{color_normalizado}'...")
+        # 4. Generar esquemas conceptuales Kroki (una sola vez, reutilizados en PDF + DOCX)
+        print(f"\n📄 PASO 3/4: Generando esquemas, PDF Editorial Premium y DOCX en '{color_normalizado}'...")
+        diagram_map = generar_diagramas_kroki(
+            academic_text=texto_formateado,
+            color_theme=color_normalizado,
+            work_dir=work_dir,
+            max_visuals=7,
+        )
+
+        pdf_path = os.path.join(work_dir, f"RedaXion_{nombre_base}.pdf")
+        compile_premium_pdf(
+            academic_text=texto_formateado,
+            pdf_path=pdf_path,
+            color_theme=color_normalizado,
+            info=info,
+            diagram_map=diagram_map,
+            fallback_title=nombre_base,
+        )
+
         docx_path = os.path.join(work_dir, f"RedaXion_{nombre_base}.docx")
         guardar_como_docx(
-            texto=texto_formateado,
+            texto=f"## {info.get('titulo_documento', nombre_base)}\n\n{texto_formateado}",
             path_salida=docx_path,
             color=color_normalizado,
             columnas="simple",
+            pregenerated_visuals=diagram_map,
         )
-        pdf_path = convert_to_pdf(docx_path, color=color_normalizado)
 
         adjuntos = [p for p in (docx_path, pdf_path) if p and os.path.exists(p)]
         if not adjuntos:

@@ -48,10 +48,10 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Instalar ffmpeg y LibreOffice (para audio y PDF)
+      - name: Instalar ffmpeg (para audio fallback)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libreoffice-writer fonts-dejavu-core
+          sudo apt-get install -y ffmpeg
 
       - name: Instalar dependencias de Python
         run: |

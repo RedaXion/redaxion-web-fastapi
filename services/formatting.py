@@ -80,9 +80,9 @@ def insertar_logo_encabezado_derecha(doc, ruta_logo="static/img/logo_redaxion.pn
 
 ESTILOS_COLOR = {
     "azul elegante": {
-        "titulo": {"fondo": "4A66AC", "letra": "FFFFFF"},
-        "subtitulo": {"fondo": "D8DFEF", "letra": "000000"},
-        "texto": {"fondo": "FFFFFF", "letra": "000000"},
+        "titulo": {"fondo": "1F4E79", "letra": "FFFFFF"},
+        "subtitulo": {"fondo": "D9E1F2", "letra": "1F4E79"},
+        "texto": {"fondo": "FFFFFF", "letra": "1F2937"},
     },
     "azul pastel": {
         "titulo": {"fondo": "4F81BD", "letra": "FFFFFF"},
@@ -90,9 +90,9 @@ ESTILOS_COLOR = {
         "texto": {"fondo": "FFFFFF", "letra": "000000"},
     },
     "rojo elegante": {
-        "titulo": {"fondo": "C10905", "letra": "FFFFFF"},
-        "subtitulo": {"fondo": "FFBFBF", "letra": "000000"},
-        "texto": {"fondo": "FFFFFF", "letra": "000000"},
+        "titulo": {"fondo": "8B1E24", "letra": "FFFFFF"},
+        "subtitulo": {"fondo": "F8D7DA", "letra": "8B1E24"},
+        "texto": {"fondo": "FFFFFF", "letra": "1F2937"},
     },
     "rojo pastel": {
         "titulo": {"fondo": "E32E91", "letra": "FFFFFF"},
@@ -115,9 +115,9 @@ ESTILOS_COLOR = {
         "texto": {"fondo": "FFFFFF", "letra": "000000"},
     },
     "verde elegante": {
-        "titulo": {"fondo": "1E6B45", "letra": "FFFFFF"},
-        "subtitulo": {"fondo": "D4ECDF", "letra": "000000"},
-        "texto": {"fondo": "FFFFFF", "letra": "000000"},
+        "titulo": {"fondo": "05595B", "letra": "FFFFFF"},
+        "subtitulo": {"fondo": "D2EBE7", "letra": "05595B"},
+        "texto": {"fondo": "FFFFFF", "letra": "1F2937"},
     },
     "verde perry": {
         "titulo": {"fondo": "05595B", "letra": "FFFFFF"},

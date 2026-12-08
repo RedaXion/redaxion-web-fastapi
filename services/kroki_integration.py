@@ -32,14 +32,14 @@ from openai import OpenAI
 # Color palette mapping
 # ---------------------------------------------------------------------------
 COLOR_MAP = {
-    "azul elegante":  ("#4A66AC", "#D8DFEF"),
+    "azul elegante":  ("#1F4E79", "#D9E1F2"),
     "azul pastel":    ("#4F81BD", "#DCE5F0"),
-    "rojo elegante":  ("#C10905", "#FFBFBF"),
+    "rojo elegante":  ("#8B1E24", "#F8D7DA"),
     "rojo pastel":    ("#E32E91", "#F9D4E8"),
     "gris elegante":  ("#7F7F7F", "#E5E5E5"),
     "morado pastel":  ("#B553D9", "#D094E6"),
     "verde pastel":   ("#569F3B", "#DAEFD3"),
-    "verde elegante": ("#1E6B45", "#D4ECDF"),
+    "verde elegante": ("#05595B", "#D2EBE7"),
     "verde perry":    ("#05595B", "#D2EBE7"),
     "azul perry":     ("#05595B", "#D2EBE7"),
     "perry":          ("#05595B", "#D2EBE7"),
