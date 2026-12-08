@@ -113,6 +113,26 @@ ESTILOS_COLOR = {
         "titulo": {"fondo": "569F3B", "letra": "FFFFFF"},
         "subtitulo": {"fondo": "DAEFD3", "letra": "000000"},
         "texto": {"fondo": "FFFFFF", "letra": "000000"},
+    },
+    "verde elegante": {
+        "titulo": {"fondo": "1E6B45", "letra": "FFFFFF"},
+        "subtitulo": {"fondo": "D4ECDF", "letra": "000000"},
+        "texto": {"fondo": "FFFFFF", "letra": "000000"},
+    },
+    "verde perry": {
+        "titulo": {"fondo": "05595B", "letra": "FFFFFF"},
+        "subtitulo": {"fondo": "D2EBE7", "letra": "05595B"},
+        "texto": {"fondo": "FFFFFF", "letra": "1F2937"},
+    },
+    "azul perry": {
+        "titulo": {"fondo": "05595B", "letra": "FFFFFF"},
+        "subtitulo": {"fondo": "D2EBE7", "letra": "05595B"},
+        "texto": {"fondo": "FFFFFF", "letra": "1F2937"},
+    },
+    "perry": {
+        "titulo": {"fondo": "05595B", "letra": "FFFFFF"},
+        "subtitulo": {"fondo": "D2EBE7", "letra": "05595B"},
+        "texto": {"fondo": "FFFFFF", "letra": "1F2937"},
     }
 }
 
@@ -296,7 +316,7 @@ def procesar_linea_con_formulas(doc, linea, color, espaciado_extra=False):
         aplicar_estilo(current_p, "texto", color)
 
 
-def guardar_como_docx(texto, path_salida="/tmp/procesado.docx", color="azul oscuro", columnas="simple"):
+def guardar_como_docx(texto, path_salida="/tmp/procesado.docx", color="azul oscuro", columnas="simple", pregenerated_visuals=None):
     preparar_logo()
     doc = Document()
     _forzar_calibri_en_estilo(doc)
@@ -386,12 +406,25 @@ def guardar_como_docx(texto, path_salida="/tmp/procesado.docx", color="azul oscu
         for i, sec in enumerate(visual_sections, 1):
             print(f"   {i}. \"{sec['title']}\" ({sec['words']} palabras)")
     
-    # Generate visuals with Napkin AI
+    # Generate visuals (or reuse pregenerated visuals from PDF step to avoid double API calls)
     visuals_data = {}  # Dictionary: section_title -> BytesIO image
-    
-    if visual_sections:
+
+    if pregenerated_visuals:
+        from io import BytesIO
+        print(f"\n♻️ Reutilizando {len(pregenerated_visuals)} visuales ya generados (ahorra doble llamada a IA)...")
+        for sec_title, val in pregenerated_visuals.items():
+            img_ref = val[0] if isinstance(val, tuple) else val
+            try:
+                if isinstance(img_ref, str) and os.path.exists(img_ref):
+                    with open(img_ref, "rb") as f:
+                        visuals_data[sec_title] = BytesIO(f.read())
+                elif hasattr(img_ref, "getvalue"):
+                    visuals_data[sec_title] = BytesIO(img_ref.getvalue())
+            except Exception as e:
+                print(f"   ⚠️ No se pudo cargar visual pregenerado para '{sec_title}': {e}")
+    elif visual_sections:
         print(f"\n{'='*70}")
-        print(f"🎨 GENERANDO VISUALES CON NAPKIN AI")
+        print(f"🎨 GENERANDO VISUALES CON KROKI / FALLBACK")
         print(f"{'='*70}\n")
         
         for idx, section in enumerate(visual_sections, 1):
@@ -867,6 +900,16 @@ def convert_to_pdf(path_docx, color="azul elegante"):
             return path_pdf
     except Exception as e:
         print(f"⚠️ LibreOffice no disponible o falló: {e}")
+
+    # Intentar docx2pdf (MS Word en macOS / Windows)
+    try:
+        from docx2pdf import convert
+        convert(path_docx, path_pdf)
+        if os.path.exists(path_pdf):
+            print(f"✅ PDF generado correctamente con docx2pdf (MS Word): {path_pdf}")
+            return path_pdf
+    except Exception as e:
+        print(f"⚠️ docx2pdf no disponible o falló: {e}")
 
     # Fallback si LibreOffice falló o no generó archivo
     if not os.path.exists(path_pdf):

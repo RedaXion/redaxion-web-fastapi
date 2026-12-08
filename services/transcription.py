@@ -383,3 +383,228 @@ async def transcribir_audio_async(audio_url: str, keyterms: list = None,
         transcribir_audio, audio_url, keyterms,
         cliente_email, cliente_nombre, orden_id
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TRANSCRIPCIÓN DESDE ARCHIVO LOCAL (Modo Gratis / GitHub Actions)
+# Cadena: Deepgram ($200 gratis) -> Groq Whisper (gratis) -> AssemblyAI (fallback)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _deepgram_transcribe_file(file_path: str, keyterms: list = None) -> str:
+    """Envía un archivo de audio local directamente a Deepgram nova-2."""
+    dg_key = os.environ.get("DEEPGRAM_API_KEY")
+    if not dg_key:
+        raise RuntimeError("DEEPGRAM_API_KEY no configurada.")
+
+    import mimetypes
+    mime_type, _ = mimetypes.guess_type(file_path)
+    if not mime_type:
+        mime_type = "audio/mpeg"
+
+    params = {
+        "model": "nova-2",
+        "language": "es",
+        "smart_format": "true",
+        "punctuate": "true",
+        "diarize": "false",
+    }
+    if keyterms:
+        params["keywords"] = keyterms
+
+    headers = {
+        "Authorization": f"Token {dg_key}",
+        "Content-Type": mime_type,
+    }
+
+    size_mb = os.path.getsize(file_path) / (1024 * 1024)
+    print(f"🚀 [Deepgram File] Enviando {os.path.basename(file_path)} ({size_mb:.1f} MB, {mime_type})...")
+
+    with open(file_path, "rb") as f:
+        r = requests.post(
+            DEEPGRAM_BATCH_ENDPOINT,
+            headers=headers,
+            params=params,
+            data=f,
+            timeout=600,
+        )
+    r.raise_for_status()
+    data = r.json()
+    transcript = (
+        data.get("results", {})
+        .get("channels", [{}])[0]
+        .get("alternatives", [{}])[0]
+        .get("transcript", "")
+    )
+    if not transcript.strip():
+        raise RuntimeError(f"Deepgram devolvió texto vacío: {str(data)[:200]}")
+
+    print(f"✅ [Deepgram File] Transcripción completada: {len(transcript.split())} palabras.")
+    return transcript.strip()
+
+
+def _split_audio_for_groq(file_path: str, chunk_seconds: int = 900) -> list:
+    """
+    Convierte a MP3 mono 32kbps (ideal para voz: ~2.4 MB por cada 10 min)
+    y divide en chunks de `chunk_seconds` si es necesario usando ffmpeg.
+    """
+    import subprocess
+    import tempfile
+    import glob
+
+    tmp_dir = tempfile.mkdtemp(prefix="groq_chunks_")
+    out_pattern = os.path.join(tmp_dir, "chunk_%03d.mp3")
+
+    cmd = [
+        "ffmpeg", "-y", "-i", file_path,
+        "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k",
+        "-f", "segment", "-segment_time", str(chunk_seconds),
+        out_pattern,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"ffmpeg falló al preparar audio para Groq: {res.stderr[:300]}")
+
+    chunks = sorted(glob.glob(os.path.join(tmp_dir, "chunk_*.mp3")))
+    if not chunks:
+        raise RuntimeError("ffmpeg no generó chunks de audio.")
+    return chunks
+
+
+def _groq_whisper_transcribe_file(file_path: str) -> str:
+    """
+    Fallback 100% gratuito usando Groq Whisper (whisper-large-v3-turbo).
+    Divide automáticamente archivos largos/pesados con ffmpeg para respetar el límite de 25 MB.
+    """
+    groq_key = os.environ.get("GROQ_API_KEY")
+    if not groq_key:
+        raise RuntimeError("GROQ_API_KEY no configurada.")
+
+    size_mb = os.path.getsize(file_path) / (1024 * 1024)
+    chunks = [file_path]
+    cleanup_dir = None
+
+    if size_mb > 20 or not file_path.lower().endswith((".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm")):
+        print(f"🔪 [Groq Whisper] Preparando/dividiendo audio ({size_mb:.1f} MB) con ffmpeg...")
+        chunks = _split_audio_for_groq(file_path)
+        cleanup_dir = os.path.dirname(chunks[0])
+
+    print(f"🆓 [Groq Whisper] Transcribiendo {len(chunks)} parte(s)...")
+    partes = []
+    try:
+        for idx, chunk_path in enumerate(chunks, 1):
+            c_mb = os.path.getsize(chunk_path) / (1024 * 1024)
+            print(f"   🎙️ Parte {idx}/{len(chunks)} ({c_mb:.1f} MB)...")
+            for intento in range(3):
+                with open(chunk_path, "rb") as f:
+                    r = requests.post(
+                        "https://api.groq.com/openai/v1/audio/transcriptions",
+                        headers={"Authorization": f"Bearer {groq_key}"},
+                        files={"file": (os.path.basename(chunk_path), f, "audio/mpeg")},
+                        data={
+                            "model": "whisper-large-v3-turbo",
+                            "language": "es",
+                            "response_format": "text",
+                        },
+                        timeout=300,
+                    )
+                if r.status_code == 200:
+                    partes.append(r.text.strip())
+                    break
+                elif r.status_code == 429 and intento < 2:
+                    wait_s = 15 * (intento + 1)
+                    print(f"   ⏳ Rate limit en Groq Whisper, esperando {wait_s}s...")
+                    time.sleep(wait_s)
+                else:
+                    raise RuntimeError(f"Groq Whisper HTTP {r.status_code}: {r.text[:200]}")
+    finally:
+        if cleanup_dir:
+            import shutil
+            shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+    full_text = " ".join(p for p in partes if p).strip()
+    if not full_text:
+        raise RuntimeError("Groq Whisper devolvió texto vacío.")
+
+    print(f"✅ [Groq Whisper] Transcripción completada: {len(full_text.split())} palabras.")
+    return full_text
+
+
+def _assemblyai_transcribe_file(file_path: str) -> str:
+    """Sube un archivo local a AssemblyAI y ejecuta la transcripción con polling."""
+    aai_key = os.environ.get("ASSEMBLYAI_API_KEY")
+    if not aai_key:
+        raise RuntimeError("ASSEMBLYAI_API_KEY no configurada.")
+
+    print("🔗 [AssemblyAI File] Subiendo audio...")
+    with open(file_path, "rb") as f:
+        up = requests.post(
+            "https://api.assemblyai.com/v2/upload",
+            headers={"authorization": aai_key},
+            data=f,
+            timeout=300,
+        )
+    up.raise_for_status()
+    upload_url = up.json()["upload_url"]
+    return transcribir_audio_assembly_rest(upload_url)
+
+
+def transcribir_audio_local(file_path: str, keyterms: list = None,
+                            cliente_email: str = None, cliente_nombre: str = None,
+                            orden_id: str = None) -> str:
+    """
+    Transcribe un archivo de audio local con cascada de APIs gratuitas:
+      1. Deepgram nova-2 (créditos gratis de $200)
+      2. Groq Whisper large-v3-turbo (tier gratuito, divide con ffmpeg si es grande)
+      3. AssemblyAI (créditos gratis de respaldo)
+    """
+    errores = []
+
+    # 1. Deepgram
+    if os.environ.get("DEEPGRAM_API_KEY"):
+        for intento in range(1, 3):
+            try:
+                txt = _deepgram_transcribe_file(file_path, keyterms=keyterms)
+                if len(txt.split()) >= 10:
+                    return txt
+                errores.append(f"Deepgram intento {intento}: texto muy corto ({len(txt.split())} palabras)")
+            except Exception as e:
+                print(f"⚠️ [Deepgram File] Intento {intento}/2 falló: {e}")
+                errores.append(f"Deepgram intento {intento}: {e}")
+                if intento == 1:
+                    time.sleep(5)
+    else:
+        errores.append("Deepgram: DEEPGRAM_API_KEY no configurada")
+
+    # 2. Groq Whisper (gratis)
+    if os.environ.get("GROQ_API_KEY"):
+        try:
+            txt = _groq_whisper_transcribe_file(file_path)
+            if len(txt.split()) >= 10:
+                return txt
+            errores.append(f"Groq Whisper: texto muy corto ({len(txt.split())} palabras)")
+        except Exception as e:
+            print(f"⚠️ [Groq Whisper] Falló: {e}")
+            errores.append(f"Groq Whisper: {e}")
+    else:
+        errores.append("Groq Whisper: GROQ_API_KEY no configurada")
+
+    # 3. AssemblyAI (fallback)
+    if os.environ.get("ASSEMBLYAI_API_KEY"):
+        try:
+            txt = _assemblyai_transcribe_file(file_path)
+            if txt and len(txt.split()) >= 10:
+                return txt
+            errores.append("AssemblyAI: devolvió texto vacío o insuficiente")
+        except Exception as e:
+            print(f"⚠️ [AssemblyAI File] Falló: {e}")
+            errores.append(f"AssemblyAI: {e}")
+
+    error_final = "\n".join(errores)
+    _notificar_fallo_transcripcion(
+        orden_id=orden_id or "free-order",
+        audio_url=os.path.basename(file_path),
+        error_msg=error_final,
+        cliente_email=cliente_email,
+        cliente_nombre=cliente_nombre,
+    )
+    raise RuntimeError(f"Todas las APIs de transcripción fallaron:\n{error_final}")

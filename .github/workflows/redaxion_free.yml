@@ -1,0 +1,82 @@
+name: RedaXion - Procesar Audio Gratis
+
+on:
+  # Disparado automáticamente desde Google Forms (Google Apps Script)
+  repository_dispatch:
+    types: [new_audio_order]
+
+  # También permite pruebas manuales desde la pestaña "Actions" de GitHub
+  workflow_dispatch:
+    inputs:
+      file_id:
+        description: "ID del archivo en Google Drive (opcional si usas audio_url)"
+        required: false
+        default: ""
+      audio_url:
+        description: "URL directa del audio (opcional si usas file_id)"
+        required: false
+        default: ""
+      color:
+        description: "Color del documento"
+        required: true
+        default: "Azul elegante"
+        type: choice
+        options:
+          - Azul elegante
+          - Verde elegante
+          - Rojo elegante
+      email:
+        description: "Correo del destinatario"
+        required: true
+      filename:
+        description: "Nombre del archivo (ej. clase.m4a)"
+        required: false
+        default: "transcripcion.m4a"
+
+jobs:
+  transcribe_and_send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar ffmpeg y LibreOffice (para audio y PDF)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libreoffice-writer fonts-dejavu-core
+
+      - name: Instalar dependencias de Python
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt gdown
+
+      - name: Ejecutar pipeline gratuito de RedaXion
+        env:
+          FREE_MODE: "true"
+          DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ASSEMBLYAI_API_KEY: ${{ secrets.ASSEMBLYAI_API_KEY }}
+          REDA_CORREO_REMITENTE: ${{ secrets.REDA_CORREO_REMITENTE }}
+          REDA_CLAVE_APP_GMAIL: ${{ secrets.REDA_CLAVE_APP_GMAIL }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          INPUT_FILE_ID: ${{ github.event.client_payload.file_id || github.event.inputs.file_id }}
+          INPUT_AUDIO_URL: ${{ github.event.client_payload.audio_url || github.event.inputs.audio_url }}
+          INPUT_COLOR: ${{ github.event.client_payload.color || github.event.inputs.color || 'Azul elegante' }}
+          INPUT_EMAIL: ${{ github.event.client_payload.email || github.event.inputs.email }}
+          INPUT_FILENAME: ${{ github.event.client_payload.filename || github.event.inputs.filename || 'transcripcion.m4a' }}
+        run: |
+          python process_free_order.py \
+            --file-id "$INPUT_FILE_ID" \
+            --audio-url "$INPUT_AUDIO_URL" \
+            --color "$INPUT_COLOR" \
+            --email "$INPUT_EMAIL" \
+            --filename "$INPUT_FILENAME"

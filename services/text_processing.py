@@ -112,70 +112,187 @@ def dividir_texto_en_bloques(texto, max_palabras=800):
 
 
 def procesar_txt_con_chatgpt(path_txt):
-    client = get_client()
-    if not client:
-        print("MOCK: Processing text with ChatGPT (No API Key)...")
-        with open(path_txt, "r", encoding="utf-8") as f:
-            return f"Processed version of: {f.read()[:50]}..."
-
-    system_prompt = get_system_prompt()
+    """
+    Processes the transcript file blocks.
+    Supports FREE_MODE=true (Gemini Free -> Groq Free) or standard cascade
+    (OpenAI -> Anthropic -> Gemini Free -> Groq Free) without requiring OpenAI.
+    """
+    import asyncio
+    import requests as _req
 
     with open(path_txt, "r", encoding="utf-8") as f:
         texto_original = f.read()
 
     bloques = dividir_texto_en_bloques(texto_original)
-    texto_procesado = ""
 
-    for i, bloque in enumerate(bloques):
-        palabras_bloque = len(bloque.split())
-        print(f"🧠 Procesando bloque {i+1}/{len(bloques)} ({palabras_bloque} palabras)...")
+    free_mode = os.getenv("FREE_MODE", "").strip().lower() in ("1", "true", "yes")
+    openai_key = os.getenv("OPENAI_API_KEY")
+    anthropic_key = os.getenv("ANTHROPIC_API_KEY")
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    groq_key = os.getenv("GROQ_API_KEY")
 
-        intentos = 0
-        exito = False
-        while intentos < 3 and not exito:
-            try:
-                if intentos < 2:
-                    response = client.chat.completions.create(
-                        model="gpt-4o",
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": bloque}
-                        ],
-                        temperature=0.3,
-                        timeout=120  # Timeout explícito: 2 min por bloque
-                    )
-                    contenido = response.choices[0].message.content.strip()
-                else:
-                    anthropic_key = os.getenv("ANTHROPIC_API_KEY")
-                    if not anthropic_key:
-                        raise ValueError("No hay ANTHROPIC_API_KEY para fallback")
-                    print(f"   🔄 Usando Anthropic Claude (fallback) para bloque {i+1}...")
-                    anthropic_client = anthropic.Anthropic(api_key=anthropic_key)
-                    response = anthropic_client.messages.create(
-                        model="claude-sonnet-4-6",
-                        max_tokens=2048,
-                        temperature=0.3,
-                        system=system_prompt,
-                        messages=[
-                            {"role": "user", "content": bloque}
-                        ],
-                        timeout=120
-                    )
-                    contenido = response.content[0].text.strip()
+    client = get_client() if (openai_key and not free_mode) else None
 
-                if not contenido:
-                    raise ValueError("API devolvió respuesta vacía")
-                texto_procesado += contenido + "\n\n"
-                exito = True
-                print(f"   ✅ Bloque {i+1} procesado: {len(contenido.split())} palabras salida")
-            except Exception as e:
-                intentos += 1
-                print(f"   ⚠️ Error en bloque {i+1}, intento {intentos}: {e}")
+    # Build ordered provider list based on mode & available keys
+    providers = []
+    if free_mode:
+        if gemini_key:
+            providers.append("gemini")
+        if groq_key:
+            providers.append("groq")
+    else:
+        if client:
+            providers.append("openai")
+        if anthropic_key:
+            providers.append("anthropic")
+        if gemini_key:
+            providers.append("gemini")
+        if groq_key:
+            providers.append("groq")
+
+    if not providers:
+        print("MOCK: No LLM API Keys found (OPENAI/ANTHROPIC/GEMINI/GROQ). Returning mock...")
+        return f"Processed version of: {texto_original[:50]}..."
+
+    print(f"🤖 [LLM] Cadena de proveedores activa: {' → '.join(providers)} (FREE_MODE={free_mode})")
+
+    def _call_gemini_sync(system_prompt: str, bloque: str) -> str:
+        last_err = ""
+        for gmodel in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+            r = _req.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{gmodel}:generateContent?key={gemini_key}",
+                json={
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"parts": [{"text": bloque}]}],
+                    "generationConfig": {"temperature": 0.3, "maxOutputTokens": 4096},
+                },
+                timeout=120,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                candidates = data.get("candidates") or []
+                if candidates and "content" in candidates[0]:
+                    parts = candidates[0]["content"].get("parts") or []
+                    text = "".join(p.get("text", "") for p in parts).strip()
+                    if text:
+                        return text
+            last_err = f"{gmodel}: HTTP {r.status_code} {r.text[:160]}"
+            if r.status_code == 429:
                 time.sleep(5)
+        raise RuntimeError(f"Gemini error: {last_err}")
 
-        if not exito:
+    def _call_groq_sync(system_prompt: str, bloque: str) -> str:
+        last_err = ""
+        for model_name in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+            r = _req.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                json={
+                    "model": model_name,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": bloque},
+                    ],
+                    "temperature": 0.3,
+                    "max_tokens": 4096,
+                },
+                timeout=120,
+            )
+            if r.status_code == 200:
+                text = r.json()["choices"][0]["message"]["content"].strip()
+                if text:
+                    return text
+            last_err = f"{model_name}: HTTP {r.status_code} {r.text[:160]}"
+            if r.status_code == 429:
+                time.sleep(6)
+        raise RuntimeError(f"Groq error: {last_err}")
+
+    # Limitar concurrencia en modo gratuito para respetar rate limits RPM
+    max_concurrency = 2 if free_mode else 5
+
+    async def _procesar_bloque_async(i: int, bloque: str, sem: asyncio.Semaphore) -> str:
+        system_prompt = get_system_prompt()
+        palabras_bloque = len(bloque.split())
+
+        async with sem:
+            print(f"🧠 [Async Worker] Procesando bloque {i+1}/{len(bloques)} ({palabras_bloque} palabras)...")
+            loop = asyncio.get_running_loop()
+
+            for provider in providers:
+                for retry in range(2):
+                    try:
+                        if provider == "openai":
+                            response = await loop.run_in_executor(
+                                None,
+                                lambda: client.chat.completions.create(
+                                    model="gpt-4o",
+                                    messages=[
+                                        {"role": "system", "content": system_prompt},
+                                        {"role": "user", "content": bloque}
+                                    ],
+                                    temperature=0.3,
+                                    timeout=120
+                                )
+                            )
+                            contenido = response.choices[0].message.content.strip()
+                        elif provider == "anthropic":
+                            print(f"   🔄 Usando Anthropic Claude para bloque {i+1}...")
+                            anthropic_client = anthropic.Anthropic(api_key=anthropic_key)
+                            response = await loop.run_in_executor(
+                                None,
+                                lambda: anthropic_client.messages.create(
+                                    model="claude-sonnet-4-6",
+                                    max_tokens=4096,
+                                    temperature=0.3,
+                                    system=system_prompt,
+                                    messages=[{"role": "user", "content": bloque}],
+                                    timeout=120
+                                )
+                            )
+                            contenido = response.content[0].text.strip()
+                        elif provider == "gemini":
+                            print(f"   🆓 Usando Google Gemini (gratis) para bloque {i+1}...")
+                            contenido = await loop.run_in_executor(None, _call_gemini_sync, system_prompt, bloque)
+                        elif provider == "groq":
+                            print(f"   🆓 Usando Groq Llama (gratis) para bloque {i+1}...")
+                            contenido = await loop.run_in_executor(None, _call_groq_sync, system_prompt, bloque)
+                        else:
+                            continue
+
+                        if not contenido:
+                            raise ValueError("API devolvió respuesta vacía")
+                        print(f"   ✅ Bloque {i+1} procesado ({provider}): {len(contenido.split())} palabras salida")
+                        return contenido
+                    except Exception as e:
+                        print(f"   ⚠️ Error en bloque {i+1} ({provider}, intento {retry+1}/2): {e}")
+                        if retry == 0:
+                            await asyncio.sleep(4 if free_mode else 2)
+
             print(f"   ❌ Fallo definitivo en bloque {i+1} — se incluye texto original como fallback")
-            # Incluir el texto original en lugar de un mensaje de error vacío
-            texto_procesado += bloque + "\n\n"
+            return bloque
 
-    return texto_procesado.strip()
+    async def _main_async():
+        sem = asyncio.Semaphore(max_concurrency)
+        tasks = [_procesar_bloque_async(i, bloque, sem) for i, bloque in enumerate(bloques)]
+        resultados = await asyncio.gather(*tasks)
+        return "\n\n".join(resultados)
+
+    # Execute the async loop runner
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        
+    if loop.is_running():
+        # If the loop is already running (e.g. within an async server handler),
+        # we must run this task and wait for its completion inside the active loop
+        # directly via an async-compatible helper, or safely run it via asyncio.run_coroutine_threadsafe.
+        # However, since this is called from the synchronous thread of fastapi BackgroundTask,
+        # get_event_loop is not running in the task thread. If it is, we run it as a future.
+        import nest_asyncio
+        nest_asyncio.apply()
+        return loop.run_until_complete(_main_async())
+    else:
+        return loop.run_until_complete(_main_async())
+

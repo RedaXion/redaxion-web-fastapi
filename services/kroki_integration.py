@@ -39,7 +39,137 @@ COLOR_MAP = {
     "gris elegante":  ("#7F7F7F", "#E5E5E5"),
     "morado pastel":  ("#B553D9", "#D094E6"),
     "verde pastel":   ("#569F3B", "#DAEFD3"),
+    "verde elegante": ("#1E6B45", "#D4ECDF"),
+    "verde perry":    ("#05595B", "#D2EBE7"),
+    "azul perry":     ("#05595B", "#D2EBE7"),
+    "perry":          ("#05595B", "#D2EBE7"),
 }
+
+# Circuit breakers en memoria para saltar inmediatamente APIs agotadas o revocadas
+_EXHAUSTED_PROVIDERS = set()
+
+def _is_quota_or_auth_error(err_str: str) -> bool:
+    low = err_str.lower()
+    return any(
+        tok in low
+        for tok in (
+            "insufficient_quota",
+            "credit_balance_exhausted",
+            "credit balance is too low",
+            "402",
+            "403",
+            "leaked",
+            "permission_denied",
+            "invalid_api_key",
+            "authentication_error",
+        )
+    )
+
+def _call_llm_diagram_with_fallback(prompt: str, task_label: str = "Mermaid") -> Optional[str]:
+    """
+    Cadena de generación de código de diagrama con fallback automático a APIs gratuitas:
+      1. OpenAI gpt-4o-mini (de paga)
+      2. Anthropic claude-sonnet-4-6 (de paga)
+      3. Google Gemini API gratuita (GEMINI_API_KEY)
+      4. Groq API gratuita (GROQ_API_KEY)
+    """
+    # 1. OpenAI
+    api_key = os.getenv("OPENAI_API_KEY")
+    if api_key and "openai" not in _EXHAUSTED_PROVIDERS:
+        try:
+            client = OpenAI(api_key=api_key)
+            response = client.chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1,
+                max_tokens=400,
+                timeout=20,
+            )
+            return response.choices[0].message.content.strip()
+        except Exception as e:
+            err = str(e)
+            print(f"   ⚠️ GPT {task_label}: excepción — {err[:180]}")
+            if _is_quota_or_auth_error(err):
+                _EXHAUSTED_PROVIDERS.add("openai")
+                print("   ⏭️ OpenAI marcado como agotado/inactivo en esta sesión.")
+
+    # 2. Anthropic Claude
+    anthropic_key = os.getenv("ANTHROPIC_API_KEY")
+    if anthropic_key and "anthropic" not in _EXHAUSTED_PROVIDERS:
+        print(f"   🔄 Intentando con Claude para {task_label}...")
+        try:
+            import anthropic
+            anthropic_client = anthropic.Anthropic(api_key=anthropic_key)
+            response = anthropic_client.messages.create(
+                model="claude-sonnet-4-6",
+                max_tokens=400,
+                temperature=0.1,
+                messages=[{"role": "user", "content": prompt}],
+                timeout=20,
+            )
+            return response.content[0].text.strip()
+        except Exception as e:
+            err = str(e)
+            print(f"   ⚠️ Claude {task_label}: excepción — {err[:180]}")
+            if _is_quota_or_auth_error(err):
+                _EXHAUSTED_PROVIDERS.add("anthropic")
+                print("   ⏭️ Anthropic marcado como agotado/inactivo en esta sesión.")
+
+    # 3. Google Gemini (capa gratuita)
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    if gemini_key and "gemini" not in _EXHAUSTED_PROVIDERS:
+        print(f"   🆓 Intentando con Gemini (gratis) para {task_label}...")
+        for gmodel in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{gmodel}:generateContent?key={gemini_key}",
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 450},
+                    },
+                    timeout=25,
+                )
+                if r.status_code == 200:
+                    data = r.json()
+                    cand = data.get("candidates", [{}])[0]
+                    parts = cand.get("content", {}).get("parts", [])
+                    if parts and parts[0].get("text"):
+                        return parts[0]["text"].strip()
+                else:
+                    err = f"HTTP {r.status_code}: {r.text[:160]}"
+                    print(f"   ⚠️ Gemini ({gmodel}) {task_label}: {err}")
+                    if r.status_code in (401, 403) or "leaked" in err.lower():
+                        _EXHAUSTED_PROVIDERS.add("gemini")
+                        break
+            except Exception as e:
+                print(f"   ⚠️ Gemini ({gmodel}) {task_label}: excepción — {e}")
+
+    # 4. Groq (capa gratuita)
+    groq_key = os.getenv("GROQ_API_KEY")
+    if groq_key and "groq" not in _EXHAUSTED_PROVIDERS:
+        print(f"   🆓 Intentando con Groq (gratis) para {task_label}...")
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                json={
+                    "model": "llama-3.3-70b-versatile",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.1,
+                    "max_tokens": 400,
+                },
+                timeout=25,
+            )
+            if r.status_code == 200:
+                return r.json()["choices"][0]["message"]["content"].strip()
+            err = f"HTTP {r.status_code}: {r.text[:160]}"
+            print(f"   ⚠️ Groq {task_label}: {err}")
+            if _is_quota_or_auth_error(err):
+                _EXHAUSTED_PROVIDERS.add("groq")
+        except Exception as e:
+            print(f"   ⚠️ Groq {task_label}: excepción — {e}")
+
+    return None
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -201,46 +331,10 @@ TEXTO A DIAGRAMAR:
 
 
 def _generate_mermaid_with_gpt(text: str, color_theme: str, simplified: bool = False) -> Optional[str]:
-    """Pide a GPT-4o-mini que genere código Mermaid. Retorna el código limpio o None."""
+    """Genera código Mermaid usando la cadena de fallback (OpenAI → Claude → Gemini gratis → Groq gratis)."""
     prompt = _build_mermaid_prompt(text, color_theme, simplified)
-    
-    api_key = os.getenv("OPENAI_API_KEY")
-    if api_key:
-        try:
-            client = OpenAI(api_key=api_key)
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",   # más rápido y barato que gpt-4o para esta tarea
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.1,
-                max_tokens=400,
-                timeout=20,
-            )
-            raw = response.choices[0].message.content.strip()
-            return _clean_mermaid_code(raw)
-        except Exception as e:
-            print(f"   ⚠️ GPT Mermaid: excepción — {e}")
-            pass
-
-    anthropic_key = os.getenv("ANTHROPIC_API_KEY")
-    if anthropic_key:
-        print("   🔄 Intentando con Claude para Mermaid...")
-        try:
-            import anthropic
-            anthropic_client = anthropic.Anthropic(api_key=anthropic_key)
-            response = anthropic_client.messages.create(
-                model="claude-sonnet-4-6",
-                max_tokens=400,
-                temperature=0.1,
-                messages=[{"role": "user", "content": prompt}],
-                timeout=20
-            )
-            raw = response.content[0].text.strip()
-            return _clean_mermaid_code(raw)
-        except Exception as e:
-            print(f"   ⚠️ Claude Mermaid: excepción — {e}")
-            pass
-
-    return None
+    raw = _call_llm_diagram_with_fallback(prompt, task_label="Mermaid")
+    return _clean_mermaid_code(raw) if raw else None
 
 
 # ---------------------------------------------------------------------------
@@ -273,47 +367,11 @@ TEXTO A DIAGRAMAR:
 
 def _generate_plantuml_with_gpt(text: str, color_theme: str) -> Optional[str]:
     prompt = _build_plantuml_prompt(text, color_theme)
-    
-    api_key = os.getenv("OPENAI_API_KEY")
-    if api_key:
-        try:
-            client = OpenAI(api_key=api_key)
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.1,
-                max_tokens=400,
-                timeout=20,
-            )
-            raw = response.choices[0].message.content.strip()
-            # Extraer bloque @startuml…@enduml
-            match = re.search(r"(@startuml[\s\S]*?@enduml)", raw)
-            return match.group(1).strip() if match else raw.strip()
-        except Exception as e:
-            print(f"   ⚠️ GPT PlantUML: excepción — {e}")
-            pass
-
-    anthropic_key = os.getenv("ANTHROPIC_API_KEY")
-    if anthropic_key:
-        print("   🔄 Intentando con Claude para PlantUML...")
-        try:
-            import anthropic
-            anthropic_client = anthropic.Anthropic(api_key=anthropic_key)
-            response = anthropic_client.messages.create(
-                model="claude-sonnet-4-6",
-                max_tokens=400,
-                temperature=0.1,
-                messages=[{"role": "user", "content": prompt}],
-                timeout=20
-            )
-            raw = response.content[0].text.strip()
-            match = re.search(r"(@startuml[\s\S]*?@enduml)", raw)
-            return match.group(1).strip() if match else raw.strip()
-        except Exception as e:
-            print(f"   ⚠️ Claude PlantUML: excepción — {e}")
-            pass
-
-    return None
+    raw = _call_llm_diagram_with_fallback(prompt, task_label="PlantUML")
+    if not raw:
+        return None
+    match = re.search(r"(@startuml[\s\S]*?@enduml)", raw)
+    return match.group(1).strip() if match else raw.strip()
 
 
 def _render_plantuml(plantuml_code: str) -> Optional[BytesIO]:
