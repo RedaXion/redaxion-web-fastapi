@@ -548,14 +548,78 @@ def _assemblyai_transcribe_file(file_path: str) -> str:
     return transcribir_audio_assembly_rest(upload_url)
 
 
+def _gemini_transcribe_file(file_path: str) -> str:
+    """Fallback gratuito adicional usando Gemini 2.5 Flash Audio (File API)."""
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if not gemini_key:
+        raise RuntimeError("GEMINI_API_KEY no configurada.")
+
+    import mimetypes
+    mime_type, _ = mimetypes.guess_type(file_path)
+    if not mime_type:
+        mime_type = "audio/mpeg"
+
+    size_bytes = os.path.getsize(file_path)
+    print(f"🆓 [Gemini Audio] Subiendo {os.path.basename(file_path)} ({size_bytes/(1024*1024):.1f} MB)...")
+    init = requests.post(
+        f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={gemini_key}",
+        headers={
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Header-Content-Length": str(size_bytes),
+            "X-Goog-Upload-Header-Content-Type": mime_type,
+            "Content-Type": "application/json",
+        },
+        json={"file": {"display_name": os.path.basename(file_path)}},
+        timeout=60,
+    )
+    init.raise_for_status()
+    upload_url = init.headers["X-Goog-Upload-URL"]
+
+    with open(file_path, "rb") as f:
+        up = requests.post(
+            upload_url,
+            headers={
+                "Content-Length": str(size_bytes),
+                "X-Goog-Upload-Offset": "0",
+                "X-Goog-Upload-Command": "upload, finalize",
+            },
+            data=f,
+            timeout=600,
+        )
+    up.raise_for_status()
+    file_uri = up.json()["file"]["uri"]
+
+    gen = requests.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}",
+        json={
+            "contents": [{
+                "parts": [
+                    {"file_data": {"mime_type": mime_type, "file_uri": file_uri}},
+                    {"text": "Transcribe literalmente y de forma íntegra este audio en español sin resumir ni omitir nada. Incluye puntuación correcta."},
+                ]
+            }]
+        },
+        timeout=600,
+    )
+    gen.raise_for_status()
+    parts = gen.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+    txt = "".join(p.get("text", "") for p in parts).strip()
+    if not txt:
+        raise RuntimeError("Gemini Audio devolvió texto vacío.")
+    print(f"✅ [Gemini Audio] Transcripción completada: {len(txt.split())} palabras.")
+    return txt
+
+
 def transcribir_audio_local(file_path: str, keyterms: list = None,
                             cliente_email: str = None, cliente_nombre: str = None,
                             orden_id: str = None) -> str:
     """
-    Transcribe un archivo de audio local con cascada de APIs gratuitas:
+    Transcribe un archivo de audio local con cascada de 4 APIs gratuitas:
       1. Deepgram nova-2 (créditos gratis de $200)
       2. Groq Whisper large-v3-turbo (tier gratuito, divide con ffmpeg si es grande)
-      3. AssemblyAI (créditos gratis de respaldo)
+      3. Gemini 2.5 Flash Audio (tier gratuito)
+      4. AssemblyAI (créditos gratis de respaldo)
     """
     errores = []
 
@@ -588,7 +652,18 @@ def transcribir_audio_local(file_path: str, keyterms: list = None,
     else:
         errores.append("Groq Whisper: GROQ_API_KEY no configurada")
 
-    # 3. AssemblyAI (fallback)
+    # 3. Gemini 2.5 Flash Audio (gratis)
+    if os.environ.get("GEMINI_API_KEY"):
+        try:
+            txt = _gemini_transcribe_file(file_path)
+            if len(txt.split()) >= 10:
+                return txt
+            errores.append("Gemini Audio: devolvió texto muy corto")
+        except Exception as e:
+            print(f"⚠️ [Gemini Audio] Falló: {e}")
+            errores.append(f"Gemini Audio: {e}")
+
+    # 4. AssemblyAI (fallback)
     if os.environ.get("ASSEMBLYAI_API_KEY"):
         try:
             txt = _assemblyai_transcribe_file(file_path)

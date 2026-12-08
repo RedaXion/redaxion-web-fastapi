@@ -106,6 +106,15 @@ def md_to_rl(text: str, bold_color: str = None) -> str:
     return escaped
 
 
+def _safe_p(markup: str, style) -> Paragraph:
+    """Crea un Paragraph seguro: si ReportLab rechaza alguna etiqueta rara, cae a texto plano escapado."""
+    try:
+        return Paragraph(markup, style)
+    except Exception:
+        plain = html.escape(re.sub(r"<[^>]+>", "", markup), quote=False)
+        return Paragraph(plain, style)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # DETECCIÓN AUTOMÁTICA DE MATERIA Y TÍTULO (APIs GRATUITAS)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -453,9 +462,9 @@ def compile_premium_pdf(
                         for col in padded:
                             col_html = md_to_rl(col)
                             if row_idx == 0:
-                                row_data.append(Paragraph(f"<b>{col_html}</b>", styles["RXTableHeader"]))
+                                row_data.append(_safe_p(f"<b>{col_html}</b>", styles["RXTableHeader"]))
                             else:
-                                row_data.append(Paragraph(col_html, styles["RXTableCell"]))
+                                row_data.append(_safe_p(col_html, styles["RXTableCell"]))
                         formatted_table_data.append(row_data)
                     rl_table = Table(formatted_table_data, colWidths=[col_w] * num_cols, repeatRows=1)
                     t_style = [
@@ -540,7 +549,7 @@ def compile_premium_pdf(
             callout_raw = " ".join(l for l in callout_lines if l)
             if callout_raw:
                 callout_html = md_to_rl(callout_raw, bold_color=pal["primario"])
-                c_p = Paragraph(f'<font color="{pal["primario"]}">■</font> {callout_html}', styles["RXCallout"])
+                c_p = _safe_p(f'<font color="{pal["primario"]}">■</font> {callout_html}', styles["RXCallout"])
                 c_table = Table([[c_p]], colWidths=[content_width])
                 c_table.setStyle(TableStyle([
                     ("BACKGROUND", (0, 0), (-1, -1), c_suave),
@@ -562,9 +571,9 @@ def compile_premium_pdf(
         formatted_html = md_to_rl(formatted, bold_color=pal["primario"])
 
         if is_bullet:
-            story.append(Paragraph(f'<font color="{pal["secundario"]}">&bull;</font> {formatted_html}', styles["RXBullet"]))
+            story.append(_safe_p(f'<font color="{pal["secundario"]}">&bull;</font> {formatted_html}', styles["RXBullet"]))
         else:
-            story.append(Paragraph(formatted_html, styles["RXBody"]))
+            story.append(_safe_p(formatted_html, styles["RXBody"]))
         i += 1
 
     materia = info.get("materia") or "Apunte Académico"

@@ -82,3 +82,36 @@ function onFormSubmit(e) {
     Logger.log(`❌ Error disparando GitHub Actions (HTTP ${code}): ${response.getContentText()}`);
   }
 }
+
+/**
+ * OPCIONAL (Recomendado para no llenar nunca los 15 GB de Google Drive):
+ * Crea un activador por tiempo (diario) apuntando a `limpiarAudiosAntiguos`
+ * para mover a la papelera los audios subidos hace más de 48 horas.
+ */
+function limpiarAudiosAntiguos() {
+  const HORAS_RETENCION = 48;
+  const limite = new Date(Date.now() - HORAS_RETENCION * 60 * 60 * 1000);
+  const form = FormApp.getActiveForm();
+  const formFile = DriveApp.getFileById(form.getId());
+  const parents = formFile.getParents();
+  if (!parents.hasNext()) return;
+
+  const parentFolder = parents.next();
+  const subFolders = parentFolder.getFolders();
+  let eliminados = 0;
+
+  while (subFolders.hasNext()) {
+    const folder = subFolders.next();
+    if (folder.getName().toLowerCase().includes("file responses") || folder.getName().toLowerCase().includes("respuestas")) {
+      const files = folder.getFiles();
+      while (files.hasNext()) {
+        const f = files.next();
+        if (f.getDateCreated() < limite) {
+          f.setTrashed(true);
+          eliminados++;
+        }
+      }
+    }
+  }
+  Logger.log(`🧹 Limpieza Drive completada: ${eliminados} audio(s) antiguo(s) movido(s) a la papelera.`);
+}

@@ -50,28 +50,78 @@ def _sanitize_filename(name: str) -> str:
     return cleaned or "transcripcion"
 
 
+def _optimizar_audio_ffmpeg(input_path: str, dest_dir: str) -> str:
+    """
+    Si el archivo es un video (.mp4/.mov/.mkv/.webm) o pesa más de 15 MB,
+    extrae y comprime solo la pista de voz a MP3 mono 32 kbps (16 kHz).
+    Un video de 400 MB (1 hora) queda en ~14 MB: sube 25x más rápido a Deepgram
+    y cabe directo en Groq Whisper sin timeouts.
+    """
+    import subprocess
+    ext = os.path.splitext(input_path)[1].lower()
+    size_mb = os.path.getsize(input_path) / (1024 * 1024)
+    is_video = ext in (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm")
+
+    if not is_video and size_mb <= 15 and ext in (".mp3", ".m4a", ".wav", ".ogg", ".flac"):
+        return input_path
+
+    out_mp3 = os.path.join(dest_dir, "audio_optimizado.mp3")
+    print(f"🗜️ Optimizando audio con ffmpeg ({size_mb:.1f} MB, {ext}) -> MP3 mono 32kbps...")
+    res = subprocess.run(
+        ["ffmpeg", "-y", "-i", input_path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", out_mp3],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0 and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 5000:
+        new_mb = os.path.getsize(out_mp3) / (1024 * 1024)
+        print(f"✅ Audio optimizado: {size_mb:.1f} MB → {new_mb:.1f} MB")
+        return out_mp3
+
+    print(f"⚠️ ffmpeg no pudo optimizar ({res.stderr[:120]}); se usará el archivo original.")
+    return input_path
+
+
 def descargar_audio(file_id: str = None, audio_url: str = None, filename: str = None, dest_dir: str = "/tmp") -> str:
     """
-    Descarga el audio desde Google Drive (usando gdown para manejar archivos grandes
-    y el aviso de escaneo de virus de Drive) o desde una URL directa.
+    Descarga el audio desde Google Drive (maneja archivos grandes y aviso de virus)
+    o desde una URL directa, y luego lo optimiza con ffmpeg para evitar timeouts.
     """
     ext = os.path.splitext(filename or "")[1] or ".m4a"
     out_path = os.path.join(dest_dir, f"audio_input{ext}")
 
     if file_id:
         print(f"📥 Descargando audio desde Google Drive (ID: {file_id})...")
+        direct_url = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
+        try:
+            with requests.get(direct_url, stream=True, timeout=300) as r:
+                r.raise_for_status()
+                with open(out_path, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            f.write(chunk)
+            with open(out_path, "rb") as f:
+                head = f.read(200).lower()
+            if os.path.getsize(out_path) > 1000 and b"<!doctype html" not in head and b"<html" not in head:
+                print(f"✅ Audio descargado: {out_path} ({os.path.getsize(out_path)/(1024*1024):.2f} MB)")
+                return _optimizar_audio_ffmpeg(out_path, dest_dir)
+            print("⚠️ Descarga directa devolvió HTML o archivo vacío, probando gdown...")
+        except Exception as e:
+            print(f"⚠️ Descarga directa falló ({e}), probando gdown...")
+
         try:
             import gdown
             url = f"https://drive.google.com/uc?id={file_id}"
-            downloaded = gdown.download(url, out_path, quiet=False, fuzzy=True)
+            downloaded = gdown.download(url, out_path, quiet=False)
             if downloaded and os.path.exists(downloaded) and os.path.getsize(downloaded) > 1000:
                 print(f"✅ Audio descargado con gdown: {downloaded} ({os.path.getsize(downloaded)/(1024*1024):.2f} MB)")
-                return downloaded
+                return _optimizar_audio_ffmpeg(downloaded, dest_dir)
         except Exception as e:
-            print(f"⚠️ gdown falló ({e}), intentando descarga directa con requests...")
+            print(f"⚠️ gdown falló: {e}")
 
-        # Fallback directo con requests
-        audio_url = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
+        raise RuntimeError(
+            "No se pudo descargar el audio desde Google Drive. "
+            "Verifica que el archivo tenga permiso de lectura ('Cualquier persona con el enlace')."
+        )
 
     if not audio_url:
         raise ValueError("Debes proporcionar --file-id o --audio-url")
@@ -86,22 +136,10 @@ def descargar_audio(file_id: str = None, audio_url: str = None, filename: str = 
 
     size_bytes = os.path.getsize(out_path)
     if size_bytes < 1000:
-        raise RuntimeError(
-            f"El archivo descargado es demasiado pequeño ({size_bytes} bytes). "
-            "Verifica que el archivo en Google Drive tenga permisos de lectura ('Cualquier persona con el enlace')."
-        )
-
-    # Verificar que no sea una página HTML de error de Google Drive
-    with open(out_path, "rb") as f:
-        head = f.read(200).lower()
-    if b"<!doctype html" in head or b"<html" in head:
-        raise RuntimeError(
-            "Google Drive devolvió una página HTML en lugar del audio. "
-            "Asegúrate de que el archivo sea accesible públicamente con el enlace."
-        )
+        raise RuntimeError(f"El archivo descargado es demasiado pequeño ({size_bytes} bytes).")
 
     print(f"✅ Audio descargado: {out_path} ({size_bytes/(1024*1024):.2f} MB)")
-    return out_path
+    return _optimizar_audio_ffmpeg(out_path, dest_dir)
 
 
 def main():
