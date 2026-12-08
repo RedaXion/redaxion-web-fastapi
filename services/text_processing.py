@@ -156,6 +156,11 @@ def procesar_txt_con_chatgpt(path_txt):
 
     print(f"🤖 [LLM] Cadena de proveedores activa: {' → '.join(providers)} (FREE_MODE={free_mode})")
 
+    exhausted_providers = set()
+
+    def _strip_think_tags(text: str) -> str:
+        return re.sub(r"<think>.*?</think>\s*", "", text, flags=re.DOTALL).strip()
+
     def _call_gemini_sync(system_prompt: str, bloque: str) -> str:
         last_err = ""
         for gmodel in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
@@ -175,15 +180,18 @@ def procesar_txt_con_chatgpt(path_txt):
                     parts = candidates[0]["content"].get("parts") or []
                     text = "".join(p.get("text", "") for p in parts).strip()
                     if text:
-                        return text
+                        return _strip_think_tags(text)
             last_err = f"{gmodel}: HTTP {r.status_code} {r.text[:160]}"
+            if r.status_code in (401, 403) or "leaked" in r.text.lower():
+                exhausted_providers.add("gemini")
+                raise RuntimeError(f"Gemini key inválida/revocada: {last_err}")
             if r.status_code == 429:
                 time.sleep(5)
         raise RuntimeError(f"Gemini error: {last_err}")
 
     def _call_groq_sync(system_prompt: str, bloque: str) -> str:
         last_err = ""
-        for model_name in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+        for model_name in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"):
             r = _req.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
@@ -200,11 +208,15 @@ def procesar_txt_con_chatgpt(path_txt):
             )
             if r.status_code == 200:
                 text = r.json()["choices"][0]["message"]["content"].strip()
+                text = _strip_think_tags(text)
                 if text:
                     return text
             last_err = f"{model_name}: HTTP {r.status_code} {r.text[:160]}"
+            if r.status_code in (401, 403):
+                exhausted_providers.add("groq")
+                raise RuntimeError(f"Groq key inválida: {last_err}")
             if r.status_code == 429:
-                time.sleep(6)
+                time.sleep(8)
         raise RuntimeError(f"Groq error: {last_err}")
 
     # Limitar concurrencia en modo gratuito para respetar rate limits RPM
@@ -219,7 +231,11 @@ def procesar_txt_con_chatgpt(path_txt):
             loop = asyncio.get_running_loop()
 
             for provider in providers:
+                if provider in exhausted_providers:
+                    continue
                 for retry in range(2):
+                    if provider in exhausted_providers:
+                        break
                     try:
                         if provider == "openai":
                             response = await loop.run_in_executor(

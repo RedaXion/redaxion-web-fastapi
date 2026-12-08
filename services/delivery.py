@@ -13,7 +13,7 @@ def subir_archivo_a_drive(file_path: str, filename: str, orden_id: str):
     print(f"MOCK: Uploading {filename} to Goole Drive for Order {orden_id}...")
     # TODO: Implement real GDrive logic using google-api-python-client
 
-ADMIN_EMAIL = "chris.rodval@gmail.com"
+ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "chris.rodval@gmail.com")
 
 def enviar_correo_con_adjuntos(destinatario: str, asunto: str, cuerpo: str, lista_archivos: List[str], bcc: List[str] = None):
     """
@@ -113,13 +113,32 @@ def _enviar_con_smtp(destinatario: str, asunto: str, cuerpo: str, lista_archivos
         msg.add_attachment(contenido, maintype="application", subtype="octet-stream", filename=nombre)
 
     all_recipients = [destinatario] + (bcc or [])
+    last_error = None
+
+    # 1. Intentar STARTTLS (puerto 587 — más estable en GitHub Actions / cloud)
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=60) as smtp:
+            smtp.ehlo()
+            smtp.starttls()
+            smtp.ehlo()
             smtp.login(remitente, clave_app)
             smtp.send_message(msg, to_addrs=all_recipients)
-        print(f"✅ Email enviado via SMTP a {destinatario}" + (f" (BCC: {bcc})" if bcc else ""))
+        print(f"✅ Email enviado via SMTP (587 STARTTLS) a {destinatario}" + (f" (BCC: {bcc})" if bcc else ""))
+        return
     except Exception as e:
-        print(f"Error sending email via SMTP: {e}")
+        last_error = e
+        print(f"⚠️ SMTP 587 falló ({e}), intentando SMTP_SSL (465)...")
+
+    # 2. Fallback: SMTP_SSL (puerto 465)
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as smtp:
+            smtp.login(remitente, clave_app)
+            smtp.send_message(msg, to_addrs=all_recipients)
+        print(f"✅ Email enviado via SMTP (465 SSL) a {destinatario}" + (f" (BCC: {bcc})" if bcc else ""))
+        return
+    except Exception as e:
+        print(f"❌ Error sending email via SMTP (465): {e}")
+        raise RuntimeError(f"No se pudo enviar correo via SMTP (587: {last_error} | 465: {e})")
 
 
 def enviar_notificacion_error(orden_id: str, error_message: str, error_type: str = "orden", customer_email: str = None):
@@ -132,7 +151,7 @@ def enviar_notificacion_error(orden_id: str, error_message: str, error_type: str
         error_type: Tipo de error (orden, pago, transcripción, etc.)
         customer_email: Email del cliente afectado (opcional)
     """
-    admin_email = "chris.rodval@gmail.com"
+    admin_email = ADMIN_EMAIL
     
     asunto = f"🚨 ERROR en RedaXion - {error_type.upper()} #{orden_id}"
     

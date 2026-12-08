@@ -148,26 +148,31 @@ def _call_llm_diagram_with_fallback(prompt: str, task_label: str = "Mermaid") ->
     groq_key = os.getenv("GROQ_API_KEY")
     if groq_key and "groq" not in _EXHAUSTED_PROVIDERS:
         print(f"   🆓 Intentando con Groq (gratis) para {task_label}...")
-        try:
-            r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                json={
-                    "model": "llama-3.3-70b-versatile",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.1,
-                    "max_tokens": 400,
-                },
-                timeout=25,
-            )
-            if r.status_code == 200:
-                return r.json()["choices"][0]["message"]["content"].strip()
-            err = f"HTTP {r.status_code}: {r.text[:160]}"
-            print(f"   ⚠️ Groq {task_label}: {err}")
-            if _is_quota_or_auth_error(err):
-                _EXHAUSTED_PROVIDERS.add("groq")
-        except Exception as e:
-            print(f"   ⚠️ Groq {task_label}: excepción — {e}")
+        for gmodel in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"):
+            try:
+                r = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": gmodel,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.1,
+                        "max_tokens": 600,
+                    },
+                    timeout=25,
+                )
+                if r.status_code == 200:
+                    text = r.json()["choices"][0]["message"]["content"].strip()
+                    text = re.sub(r"<think>.*?</think>\s*", "", text, flags=re.DOTALL).strip()
+                    if text:
+                        return text
+                err = f"HTTP {r.status_code}: {r.text[:160]}"
+                print(f"   ⚠️ Groq ({gmodel}) {task_label}: {err}")
+                if _is_quota_or_auth_error(err):
+                    _EXHAUSTED_PROVIDERS.add("groq")
+                    break
+            except Exception as e:
+                print(f"   ⚠️ Groq ({gmodel}) {task_label}: excepción — {e}")
 
     return None
 
